@@ -47,7 +47,7 @@ async def test_dependent_job_runs_after_dep_completes(broker):
     await broker.enqueue(child)
 
     # Confirm child is waiting
-    assert (await broker.get_job(child.id)).status == JobStatus.waiting  # type: ignore[union-attr]
+    assert (await broker.get_job(child.id)).status == JobStatus.waiting
 
     # Drain the dep job from the queue first (simulate worker picking it up)
     popped = await broker.dequeue(["default"], timeout=1.0)
@@ -80,21 +80,21 @@ async def test_chain_dependency(broker):
     job_c = Job(task_name="tasks.c", queue="default", depends_on=[job_b.id])
     await broker.enqueue(job_c)
 
-    assert (await broker.get_job(job_b.id)).status == JobStatus.waiting  # type: ignore[union-attr]
-    assert (await broker.get_job(job_c.id)).status == JobStatus.waiting  # type: ignore[union-attr]
+    assert (await broker.get_job(job_b.id)).status == JobStatus.waiting
+    assert (await broker.get_job(job_c.id)).status == JobStatus.waiting
 
     # Complete A -> B becomes pending, C stays waiting
     job_a.status = JobStatus.completed
     await broker.update_job(job_a)
 
-    assert (await broker.get_job(job_b.id)).status == JobStatus.pending  # type: ignore[union-attr]
-    assert (await broker.get_job(job_c.id)).status == JobStatus.waiting  # type: ignore[union-attr]
+    assert (await broker.get_job(job_b.id)).status == JobStatus.pending
+    assert (await broker.get_job(job_c.id)).status == JobStatus.waiting
 
     # Complete B -> C becomes pending
     job_b.status = JobStatus.completed
     await broker.update_job(job_b)
 
-    assert (await broker.get_job(job_c.id)).status == JobStatus.pending  # type: ignore[union-attr]
+    assert (await broker.get_job(job_c.id)).status == JobStatus.pending
 
 
 async def test_waiting_job_is_cancellable(broker):
@@ -105,7 +105,7 @@ async def test_waiting_job_is_cancellable(broker):
     child = Job(task_name="tasks.second", queue="default", depends_on=[dep.id])
     await broker.enqueue(child)
 
-    assert (await broker.get_job(child.id)).status == JobStatus.waiting  # type: ignore[union-attr]
+    assert (await broker.get_job(child.id)).status == JobStatus.waiting
 
     cancelled = await broker.cancel_job(child.id)
     assert cancelled is True
@@ -134,3 +134,26 @@ async def test_dep_already_completed_runs_immediately(broker):
     dequeued = await broker.dequeue(["default"], timeout=1.0)
     assert dequeued is not None
     assert dequeued.id == child.id
+
+
+async def test_concurrent_completions_only_queue_a_child_once(broker, monkeypatch):
+    import asyncio
+
+    parents = [Job(task_name="parent", queue="parents") for _ in range(2)]
+    child = Job(task_name="child", queue="children", depends_on=[job.id for job in parents])
+    await broker.enqueue_many([*parents, child])
+    # Pause both workers after they read the waiting child.
+    barrier = asyncio.Barrier(2)
+    original = broker._all_deps_completed
+
+    async def wait_for_both(ids):
+        await asyncio.wait_for(barrier.wait(), timeout=1)
+        return await original(ids)
+
+    monkeypatch.setattr(broker, "_all_deps_completed", wait_for_both)
+    for parent in parents:
+        parent.status = JobStatus.completed
+    await asyncio.gather(*(broker.update_job(parent) for parent in parents))
+
+    assert (await broker.dequeue(["children"], timeout=0.1)).id == child.id
+    assert await broker.dequeue(["children"], timeout=0.1) is None

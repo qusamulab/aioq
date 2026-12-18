@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import fakeredis.aioredis
-
-from aioq.backends.redis import RedisBroker
+from aioq import Aioq
 from aioq.models import Job, JobStatus
 
 
@@ -52,23 +50,7 @@ async def test_enqueue_many_kwargs_preserved(broker):
         assert fetched.kwargs == original.kwargs
 
 
-async def test_task_def_enqueue_many(monkeypatch):
-    """TaskDef.enqueue_many creates and enqueues jobs for each item."""
-    import redis.asyncio as aioredis
-
-    fake = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    monkeypatch.setattr(aioredis, "from_url", lambda *a, **kw: fake)
-
-    from aioq import Aioq
-
-    broker = RedisBroker()
-    await broker.connect()
-
-    async def _noop_promote(queue: str, now: float) -> None:
-        pass
-
-    monkeypatch.setattr(broker, "_promote_deferred", _noop_promote)
-
+async def test_task_def_enqueue_many(broker):
     app = Aioq(broker)
 
     @app.task(queue="default")
@@ -84,4 +66,15 @@ async def test_task_def_enqueue_many(monkeypatch):
     for job in returned_jobs:
         assert job.id in listed_ids
 
-    await broker.disconnect()
+
+async def test_batch_uses_two_pipelines_and_preserves_fifo(broker, monkeypatch):
+    from unittest.mock import Mock
+
+    pipeline = Mock(wraps=broker.redis.pipeline)
+    monkeypatch.setattr(broker.redis, "pipeline", pipeline)
+    jobs = [Job(task_name="tasks.noop", queue="default", args=[i]) for i in range(8)]
+    await broker.enqueue_many(jobs)
+
+    assert pipeline.call_count == 2
+    claimed = [await broker.dequeue(["default"], timeout=0.1) for _ in jobs]
+    assert claimed == jobs
