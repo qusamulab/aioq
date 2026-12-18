@@ -14,33 +14,23 @@ from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from ..constants import WORKER_TTL
-from ..models import Job, JobStatus
-from .base import BaseBroker
+from ...constants import WORKER_TTL
+from ...models import Job, JobStatus
+from ..base import BaseBroker
 
 
 def parse_json_list(value: Any) -> list:
     """Read a JSON array column, whether the driver decoded it or not."""
-    if value is None:
-        return []
-    if isinstance(value, str | bytes | bytearray):
-        return json.loads(value)
-    return value
+    return [] if value is None else parse_json_value(value)
 
 
 def parse_json_dict(value: Any) -> dict:
     """Read a JSON object column, whether the driver decoded it or not."""
-    if value is None:
-        return {}
-    if isinstance(value, str | bytes | bytearray):
-        return json.loads(value)
-    return value
+    return {} if value is None else parse_json_value(value)
 
 
 def parse_json_value(value: Any) -> Any:
     """Read a free-form JSON column, preserving falsy values like ``0``."""
-    if value is None:
-        return None
     if isinstance(value, str | bytes | bytearray):
         return json.loads(value)
     return value
@@ -55,9 +45,10 @@ def ensure_utc(dt: datetime | None) -> datetime | None:
 
 def require_utc(dt: datetime | None) -> datetime:
     """Like :func:`ensure_utc`, for columns declared NOT NULL."""
-    if dt is None:
+    timestamp = ensure_utc(dt)
+    if timestamp is None:
         raise ValueError("Expected a timestamp but the column was NULL")
-    return ensure_utc(dt)  # type: ignore[return-value]
+    return timestamp
 
 
 class SQLBroker(BaseBroker):
@@ -142,6 +133,8 @@ class SQLBroker(BaseBroker):
         with the model's defaults.
         """
         defaults = Job.model_fields
+        backoff_max = row.get("retry_backoff_max")
+        result_ttl = row.get("result_ttl")
         timeout = row.get("timeout")
         return Job(
             id=row["id"],
@@ -156,7 +149,7 @@ class SQLBroker(BaseBroker):
             retry_delay=float(row["retry_delay"]),
             retry_backoff=bool(row.get("retry_backoff", False)),
             retry_backoff_max=float(
-                row.get("retry_backoff_max") or defaults["retry_backoff_max"].default
+                backoff_max if backoff_max is not None else defaults["retry_backoff_max"].default
             ),
             timeout=float(timeout) if timeout is not None else None,
             enqueued_at=require_utc(row["enqueued_at"]),
@@ -164,7 +157,7 @@ class SQLBroker(BaseBroker):
             completed_at=ensure_utc(row["completed_at"]),
             run_at=ensure_utc(row["run_at"]),
             result=parse_json_value(row["result"]),
-            result_ttl=row.get("result_ttl") or defaults["result_ttl"].default,
+            result_ttl=result_ttl if result_ttl is not None else defaults["result_ttl"].default,
             error=row["error"],
             worker_id=row["worker_id"],
             save_result=bool(row["save_result"]),

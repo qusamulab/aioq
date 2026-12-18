@@ -15,7 +15,7 @@ from aioq.backends.sql import (
     parse_json_value,
     require_utc,
 )
-from aioq.models import JobStatus
+from aioq.models import Job, JobStatus
 
 # ----------------------------------------------------------------------
 # JSON columns — drivers differ on whether they decode them for us
@@ -141,6 +141,16 @@ def test_build_filters_supports_positional_placeholders():
 def test_build_filters_accepts_a_plain_status_string():
     _, params = SQLBroker.build_filters(None, "failed", pg)
     assert params == ["failed"]
+
+
+@pytest.mark.parametrize("value", [0, None])
+def test_zero_survives_row_mapping_and_null_uses_the_default(value):
+    job = Job(task_name="t", queue="q")
+    row = job.model_dump()
+    row.update(result_ttl=value, retry_backoff_max=value)
+    loaded = SQLBroker.row_to_job(row)
+    assert loaded.result_ttl == (job.result_ttl if value is None else 0)
+    assert loaded.retry_backoff_max == (job.retry_backoff_max if value is None else 0)
 
 
 # ----------------------------------------------------------------------
