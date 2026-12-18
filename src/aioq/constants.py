@@ -9,6 +9,9 @@ from __future__ import annotations
 #: Queue used when a task does not name one.
 DEFAULT_QUEUE = "default"
 
+#: Maximum number of jobs a worker runs concurrently by default.
+DEFAULT_CONCURRENCY = 10
+
 #: A worker is considered dead if it has not sent a heartbeat within this many
 #: seconds. Workers must heartbeat more frequently than this.
 WORKER_TTL = 30.0
