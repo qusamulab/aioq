@@ -140,6 +140,35 @@ async def test_enqueue_upserts_with_every_column(broker, configured):
     assert broker.row_to_job(full_row(**row)) == job
 
 
+async def test_batch_binds_every_job_in_column_order(broker):
+    jobs = [make_job(priority=i, args=[i], queue=f"queue-{i}") for i in range(3)]
+    await broker.enqueue_many(jobs)
+
+    broker.mock_conn.executemany.assert_awaited_once()
+    sql, rows = broker.mock_conn.executemany.call_args.args
+    assert "ON CONFLICT (id)" in sql
+    columns = sql.split("INSERT INTO aioq_jobs (")[1].split(")")[0].split(", ")
+    assert [
+        broker.row_to_job(full_row(**dict(zip(columns, row, strict=True)))) for row in rows
+    ] == jobs
+
+
+async def test_batch_rechecks_dependencies_after_commit(broker):
+    broker.mock_conn.fetchval.side_effect = [0, 1]
+    child = make_job(depends_on=["parent"])
+    await broker.enqueue_many([child, make_job()])
+
+    assert child.status == JobStatus.pending
+    assert "AND status = 'waiting'" in broker.mock_conn.execute.call_args.args[0]
+    assert broker.mock_conn.execute.call_args.args[1] == child.id
+
+
+async def test_empty_batch_and_empty_queues_do_not_touch_the_pool(broker):
+    await broker.enqueue_many([])
+    assert await broker.dequeue([]) is None
+    broker.pool.acquire.assert_not_called()
+
+
 async def test_enqueue_placeholder_count_matches_columns(broker):
     await broker.enqueue(make_job())
 

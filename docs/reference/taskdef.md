@@ -61,8 +61,8 @@ job = await send_email.enqueue(
 
 ## `await task.enqueue_many(items, ...)`
 
-Enqueue many calls in one broker round-trip. Each item is either a kwargs dict or
-a positional-args tuple; the two can be mixed. Returns the list of `Job` objects.
+Enqueue many calls as a batch and return the list of `Job` objects. You can mix
+keyword argument dicts and positional argument tuples in the same batch.
 
 ```python
 jobs = await send_email.enqueue_many(

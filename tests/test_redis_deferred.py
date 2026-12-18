@@ -143,3 +143,21 @@ async def test_requeued_job_is_indexed_under_one_status_only(broker):
 
     stats = await broker.queue_stats()
     assert stats["default"] == {"retrying": 1}
+
+
+async def test_dependency_completion_preserves_run_at_and_priority(broker):
+    parent = make_job(queue="parents")
+    child = make_job(run_at=in_(3600), priority=10, depends_on=[parent.id])
+    await broker.enqueue_many([parent, child])
+    assert child.status == JobStatus.waiting
+
+    parent.status = JobStatus.completed
+    await broker.update_job(parent)
+
+    assert await broker.redis.llen(_pending_key("default", 10)) == 0
+    assert (
+        await broker.redis.zscore(_deferred_key("default", 10), child.id)
+        == child.run_at.timestamp()
+    )
+    await broker._promote_deferred(["default"], child.run_at.timestamp() + 1)
+    assert (await broker.dequeue(["default"], timeout=0.1)).id == child.id

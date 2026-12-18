@@ -1,30 +1,30 @@
 {% for job in jobs %}
 {% set s = job.status.value %}
-{% if job.started_at and job.completed_at %}
-  {% set dur = "%.3fs"|format((job.completed_at - job.started_at).total_seconds()) %}
+{% if job.duration is not none %}
+  {% set dur = "%.3fs"|format(job.duration) %}
 {% elif job.started_at %}
   {% set dur = "running…" %}
 {% else %}
   {% set dur = "—" %}
 {% endif %}
-<tr style="{% if s == 'failed' %}background:#7f1d1d0a;{% elif s == 'dead' %}background:#450a0a0a;{% endif %}">
+<tr class="row-{{ s }}">
   <td>
-    <a href="/jobs/{{ job.id }}" style="font-family:monospace; font-size:0.78rem; color:var(--accent);">{{ job.id[:8] }}</a>
+    <a href="{{ root_path }}/jobs/{{ job.id }}" class="identifier">{{ job.id[:8] }}</a>
   </td>
-  <td style="font-size:0.82rem; color:var(--text-dim); max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="{{ job.task_name }}">
+  <td class="task-name" title="{{ job.task_name }}">
     {{ job.task_name.split(".")[-1] }}
   </td>
-  <td style="font-size:0.82rem; color:var(--muted);">{{ job.queue }}</td>
+  <td class="queue-name">{{ job.queue }}</td>
   <td><span class="badge badge-{{ s }}">{{ s }}</span></td>
-  <td style="text-align:center; font-size:0.82rem; color:{% if job.retries > 0 %}#fbbf24{% else %}var(--muted){% endif %};">
+  <td class="retry-count{% if job.retries %} retried{% endif %}">
     {{ job.retries }}/{{ job.max_retries }}
   </td>
-  <td style="font-size:0.78rem; color:var(--muted);">{{ job.enqueued_at.strftime("%m-%d %H:%M:%S") }}</td>
-  <td style="font-size:0.78rem; color:var(--muted);">{{ dur }}</td>
-  <td style="font-size:0.78rem; color:#fca5a5; max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="{{ job.error or '' }}">
+  <td class="timestamp">{{ job.enqueued_at.strftime("%m-%d %H:%M:%S") }}</td>
+  <td class="timestamp">{{ dur }}</td>
+  <td class="job-error" title="{{ job.error or '' }}">
     {{ job.error or "" }}
   </td>
 </tr>
 {% else %}
-<tr><td colspan="8" style="color:var(--muted); text-align:center; padding:2.5rem;">No jobs found.</td></tr>
+<tr><td colspan="8" class="empty-jobs">No jobs found.</td></tr>
 {% endfor %}

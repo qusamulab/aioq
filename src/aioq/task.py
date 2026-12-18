@@ -78,7 +78,7 @@ class TaskDef:
         priority: int | None = None,
         depends_on: list[str] | None = None,
     ) -> list[Job]:
-        """Enqueue multiple calls to this task in one broker round-trip.
+        """Enqueue multiple calls to this task as a batch.
 
         *items* is a list of kwargs dicts or positional-args tuples.
         Returns the list of created :class:`~aioq.models.Job` objects.

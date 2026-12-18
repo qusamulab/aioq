@@ -8,37 +8,35 @@ from datetime import UTC, datetime
 from typing import Any
 
 import redis.asyncio as aioredis
+from redis.asyncio.client import Pipeline
+from redis.exceptions import WatchError
 
 from ..constants import CRON_LOCK_TTL, DEQUEUE_TIMEOUT, WORKER_TTL
 from ..models import CANCELLABLE_STATUSES, RETRIABLE_STATUSES, Job, JobStatus
 from .base import BaseBroker
+from .redis_keys import (
+    _ALL_JOBS_KEY,
+    _EXPIRING_KEY,
+    _PRIORITY_TIERS,
+    _QUEUE_SET_PREFIX,
+    _WORKERS_KEY,
+    _cron_lock_key,
+    _deferred_key,
+    _dependents_key,
+    _job_key,
+    _pending_key,
+    _queue_set,
+    _status_set,
+)
 
 logger = logging.getLogger("aioq.broker.redis")
-
-# Redis key schema:
-#   aioq:queue:{queue}:p{0|5|10}:pending   - LIST      (LPUSH / BRPOP), priority tiers
-#   aioq:queue:{queue}:p{0|5|10}:deferred  - ZSET      (job ids, score=run_at timestamp)
-#   aioq:job:{id}                          - STRING    (job data as JSON)
-#   aioq:jobs:all                          - SET       (all job ids)
-#   aioq:jobs:status:{status}              - SET       (job ids by status)
-#   aioq:jobs:queue:{queue}                - SET       (job ids by queue)
-#   aioq:jobs:expiring                     - ZSET      ("{id}|{queue}", score=result expiry)
-#   aioq:job:{id}:dependents               - SET       (job ids waiting on this job)
-#   aioq:workers                           - HASH      (worker_id -> JSON info)
-#   aioq:cron:lock:{key}                   - STRING    (SET NX EX, one per occurrence)
-
-_PREFIX = "aioq"
-
-# Supported priority tiers (highest first for dequeue ordering).
-_PRIORITY_TIERS = (10, 5, 0)
-
-_ALL_JOBS_KEY = f"{_PREFIX}:jobs:all"
-_EXPIRING_KEY = f"{_PREFIX}:jobs:expiring"
-_WORKERS_KEY = f"{_PREFIX}:workers"
 
 # Workers that stopped heartbeating this long ago are dropped from the hash
 # entirely, so a crashed worker does not linger in the dashboard forever.
 _WORKER_REAP_AFTER = WORKER_TTL * 10
+
+# Bound the size of a transaction and the amount of job data held by each pipeline.
+_BATCH_SIZE = 500
 
 # Atomically promote due deferred jobs to their pending list.
 # KEYS come in (deferred, pending) pairs; ARGV[1] = current unix timestamp.
@@ -60,46 +58,6 @@ for i = 1, #KEYS, 2 do
 end
 return moved
 """
-
-
-def _clamp_priority(priority: int) -> int:
-    """Snap a priority value to the nearest supported tier (0, 5, 10)."""
-    if priority <= 0:
-        return 0
-    if priority <= 5:
-        return 5
-    return 10
-
-
-def _pending_key(queue: str, priority: int = 0) -> str:
-    return f"{_PREFIX}:queue:{queue}:p{_clamp_priority(priority)}:pending"
-
-
-def _deferred_key(queue: str, priority: int = 0) -> str:
-    return f"{_PREFIX}:queue:{queue}:p{_clamp_priority(priority)}:deferred"
-
-
-def _job_key(job_id: str) -> str:
-    return f"{_PREFIX}:job:{job_id}"
-
-
-def _status_set(status: JobStatus) -> str:
-    return f"{_PREFIX}:jobs:status:{status.value}"
-
-
-_QUEUE_SET_PREFIX = f"{_PREFIX}:jobs:queue:"
-
-
-def _queue_set(queue: str) -> str:
-    return f"{_QUEUE_SET_PREFIX}{queue}"
-
-
-def _dependents_key(job_id: str) -> str:
-    return f"{_PREFIX}:job:{job_id}:dependents"
-
-
-def _cron_lock_key(key: str) -> str:
-    return f"{_PREFIX}:cron:lock:{key}"
 
 
 class RedisBroker(BaseBroker):
@@ -143,18 +101,33 @@ class RedisBroker(BaseBroker):
             # we were writing the job, in which case nobody will wake us.
             await self._promote_if_ready(job.id)
 
+    async def enqueue_many(self, jobs: list[Job]) -> None:
+        if not jobs:
+            return
+        # Dependencies and repeated ids need to see the preceding writes.
+        ids = [job.id for job in jobs]
+        has_dependencies = any(job.depends_on or job.status == JobStatus.waiting for job in jobs)
+        if has_dependencies or len(set(ids)) != len(ids):
+            await super().enqueue_many(jobs)
+            return
+
+        for start in range(0, len(jobs), _BATCH_SIZE):
+            previous = await self._get_many(ids[start : start + _BATCH_SIZE])
+            pipe = self.redis.pipeline()
+            for job, old in zip(jobs[start : start + _BATCH_SIZE], previous, strict=True):
+                self._stage_job(pipe, job, old, push=True)
+            await pipe.execute()
+
     async def _write_job(self, job: Job, *, push: bool) -> None:
-        """Persist *job*, fix up its index entries, and optionally queue it.
-
-        Both ``enqueue()`` and ``update_job()`` go through here so that a job
-        being re-queued (a retry, a DLQ replay) never ends up listed under two
-        statuses at once, which would double-count it in ``queue_stats()``.
-        """
-        old_raw = await self.redis.get(_job_key(job.id))
+        old = await self.get_job(job.id)
         pipe = self.redis.pipeline()
+        self._stage_job(pipe, job, old, push=push)
+        await pipe.execute()
 
-        if old_raw:
-            old = _deserialize(old_raw)
+    @staticmethod
+    def _stage_job(pipe: Pipeline, job: Job, old: Job | None, *, push: bool) -> None:
+        """Stage the record, indexes and optional queue entry in one transaction."""
+        if old is not None:
             if old.status != job.status:
                 pipe.srem(_status_set(old.status), job.id)
             # Track queue membership change (e.g. when a job moves to its DLQ)
@@ -180,8 +153,6 @@ class RedisBroker(BaseBroker):
         if job.status == JobStatus.completed and job.save_result and job.result_ttl > 0:
             pipe.expire(_job_key(job.id), job.result_ttl)
             pipe.zadd(_EXPIRING_KEY, {f"{job.id}|{job.queue}": time.time() + job.result_ttl})
-
-        await pipe.execute()
 
     async def _promote_deferred(self, queues: list[str], now: float) -> None:
         """Move every due deferred job into the pending list of its own tier."""
@@ -227,23 +198,29 @@ class RedisBroker(BaseBroker):
                 await self._promote_if_ready(_text(dep_id))
 
     async def _promote_if_ready(self, job_id: str) -> None:
-        """Promote a waiting job to pending once all its dependencies completed."""
-        raw = await self.redis.get(_job_key(job_id))
-        if raw is None:
-            return
-        job = _deserialize(raw)
-        if job.status != JobStatus.waiting:
-            return
-        if not await self._all_deps_completed(job.depends_on):
-            return
+        """Only one worker may promote a waiting job, even if two parents finish together."""
+        key = _job_key(job_id)
+        async with self.redis.pipeline() as pipe:
+            while True:
+                await pipe.watch(key)
+                raw = await pipe.get(key)
+                if raw is None:
+                    return
+                job = _deserialize(raw)
+                if job.status != JobStatus.waiting or not await self._all_deps_completed(
+                    job.depends_on
+                ):
+                    return
 
-        job.status = JobStatus.pending
-        pipe = self.redis.pipeline()
-        pipe.srem(_status_set(JobStatus.waiting), job_id)
-        pipe.sadd(_status_set(JobStatus.pending), job_id)
-        pipe.set(_job_key(job_id), _serialize(job))
-        pipe.lpush(_pending_key(job.queue, job.priority), job_id)
-        await pipe.execute()
+                pipe.multi()
+                pending = job.model_copy(update={"status": JobStatus.pending})
+                self._stage_job(pipe, pending, job, push=True)
+                try:
+                    await pipe.execute()
+                    return
+                except WatchError:
+                    # Re-read the job in case another worker promoted or cancelled it.
+                    continue
 
     async def retry_job(self, job_id: str) -> bool:
         job = await self.get_job(job_id)
@@ -251,7 +228,6 @@ class RedisBroker(BaseBroker):
             return False
         job.reset_for_replay()
         job.status = JobStatus.pending
-        job.run_at = None
         await self._write_job(job, push=True)
         return True
 
@@ -285,7 +261,7 @@ class RedisBroker(BaseBroker):
         else:
             ids = await self.redis.smembers(_ALL_JOBS_KEY)
 
-        job_ids = [str(i) for i in ids][offset : offset + limit]
+        job_ids = [_text(i) for i in ids][offset : offset + limit]
         if not job_ids:
             return []
 
@@ -314,7 +290,7 @@ class RedisBroker(BaseBroker):
         # Slice by prefix length rather than splitting on ":" — queue names are
         # allowed to contain colons.
         queues = sorted(_text(key)[len(_QUEUE_SET_PREFIX) :] for key in queue_keys)
-        statuses = list(JobStatus)
+        statuses: list[JobStatus] = list(JobStatus)
 
         pipe = self.redis.pipeline(transaction=False)
         for queue in queues:
@@ -400,7 +376,7 @@ class RedisBroker(BaseBroker):
 
         for status_value in self._purge_statuses(statuses):
             status = JobStatus(status_value)
-            ids = [str(i) for i in await self.redis.smembers(_status_set(status))]
+            ids = [_text(i) for i in await self.redis.smembers(_status_set(status))]
             for job in await self._get_many(ids):
                 if job is None:
                     continue
@@ -441,7 +417,7 @@ class RedisBroker(BaseBroker):
         if not due:
             return
         for member in due:
-            job_id, _, queue = str(member).partition("|")
+            job_id, _, queue = _text(member).partition("|")
             await self._forget(job_id, queue=queue, status=JobStatus.completed)
         await self.redis.zrem(_EXPIRING_KEY, *due)
 

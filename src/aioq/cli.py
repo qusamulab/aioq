@@ -13,6 +13,7 @@ import uvicorn
 
 from .app import Aioq
 from .backends.base import BaseBroker
+from .constants import DEFAULT_CONCURRENCY, DEFAULT_QUEUE
 from .models import TERMINAL_STATUSES, Job, JobStatus
 from .worker import Worker
 
@@ -69,8 +70,8 @@ def cli():
 
 @cli.command()
 @click.argument("app_path")
-@click.option("--queue", "-q", multiple=True, default=["default"], show_default=True)
-@click.option("--concurrency", "-c", default=10, show_default=True)
+@click.option("--queue", "-q", multiple=True, default=[DEFAULT_QUEUE], show_default=True)
+@click.option("--concurrency", "-c", default=DEFAULT_CONCURRENCY, show_default=True)
 @click.option("--log-level", default="info", show_default=True)
 @click.option(
     "--metrics-port",
@@ -130,9 +131,8 @@ def dashboard(app_path: str, host: str, port: int, reload: bool):
 
     @contextlib.asynccontextmanager
     async def lifespan(fastapi_app):
-        await app.broker.connect()
-        yield
-        await app.broker.disconnect()
+        async with app.broker:
+            yield
 
     dash = create_dashboard(app)
     dash.router.lifespan_context = lifespan

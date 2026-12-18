@@ -6,7 +6,8 @@
   <p>Browse and filter enqueued jobs</p>
 </div>
 
-<form class="filter-bar" method="get" action="/jobs">
+<form class="filter-bar" method="get" action="{{ root_path }}/jobs">
+  <input type="hidden" name="per_page" value="{{ per_page }}" />
   <select name="queue" onchange="this.form.submit()">
     <option value="">All queues</option>
     {% for q in stats.keys() %}
@@ -20,11 +21,11 @@
     {% endfor %}
   </select>
   {% if current_queue or current_status %}
-  <a href="/jobs" style="font-size:0.8rem; color:var(--muted); padding:0.3rem 0.5rem;">✕ clear</a>
+  <a href="{{ root_path }}/jobs">✕ clear</a>
   {% endif %}
 </form>
 
-<div class="card table-wrap" style="padding:0;">
+<div class="card table-wrap">
   <table>
     <thead>
       <tr>
@@ -39,10 +40,10 @@
       </tr>
     </thead>
     <tbody id="job-rows"
-           hx-get="/jobs?queue={{ current_queue or '' }}&status={{ current_status or '' }}&page={{ page }}"
+           hx-get="{{ root_path }}/jobs?{{ request.url.include_query_params(page=page).query }}"
            hx-trigger="every 5s"
            hx-target="#job-rows"
-           hx-swap="innerHTML"
+           hx-swap="outerHTML"
            hx-select="#job-rows">
       {% include "_job_rows.html" %}
     </tbody>
@@ -51,11 +52,11 @@
 
 <div class="pagination">
   {% if page > 1 %}
-  <a href="/jobs?queue={{ current_queue or '' }}&status={{ current_status or '' }}&page={{ page - 1 }}">← Prev</a>
+  <a href="{{ root_path }}/jobs?{{ request.url.include_query_params(page=page - 1).query }}">← Prev</a>
   {% endif %}
   <span>Page {{ page }}</span>
   {% if jobs|length == per_page %}
-  <a href="/jobs?queue={{ current_queue or '' }}&status={{ current_status or '' }}&page={{ page + 1 }}">Next →</a>
+  <a href="{{ root_path }}/jobs?{{ request.url.include_query_params(page=page + 1).query }}">Next →</a>
   {% endif %}
 </div>
 

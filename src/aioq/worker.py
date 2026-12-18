@@ -6,19 +6,18 @@ import logging
 import signal
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from .app import Aioq
 from .constants import (
     CRON_TICK_INTERVAL,
+    DEFAULT_CONCURRENCY,
     DEFAULT_QUEUE,
     DEQUEUE_TIMEOUT,
     WORKER_HEARTBEAT_INTERVAL,
 )
-from .exceptions import JobTimeoutError, UnknownTaskError
-from .models import Job, JobStatus
-from .retry import compute_retry_delay
+from .execution import JobExecution
+from .models import Job
 
 if TYPE_CHECKING:
     from .cron import CronDef
@@ -38,7 +37,7 @@ class Worker:
         self,
         app: Aioq,
         queues: list[str] | None = None,
-        concurrency: int = 10,
+        concurrency: int = DEFAULT_CONCURRENCY,
         heartbeat_interval: float = WORKER_HEARTBEAT_INTERVAL,
         metrics: WorkerMetrics | None = None,
     ):
@@ -64,10 +63,16 @@ class Worker:
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        broker = self.app.broker
+        async with self.app.broker as broker:
+            await broker.register_worker(self.worker_id, self.queues)
+            try:
+                await self._serve()
+            finally:
+                with contextlib.suppress(Exception):
+                    await broker.deregister_worker(self.worker_id)
+        logger.info("Worker %s stopped.", self.worker_id)
 
-        await broker.connect()
-        await broker.register_worker(self.worker_id, self.queues)
+    async def _serve(self) -> None:
         logger.info(
             "Worker %s started. queues=%s concurrency=%d",
             self.worker_id,
@@ -88,10 +93,6 @@ class Worker:
                 task.cancel()
             await asyncio.gather(*background, return_exceptions=True)
             await self._drain()
-            with contextlib.suppress(Exception):
-                await broker.deregister_worker(self.worker_id)
-            await broker.disconnect()
-            logger.info("Worker %s stopped.", self.worker_id)
 
     async def _main_loop(self) -> None:
         broker = self.app.broker
@@ -100,6 +101,9 @@ class Worker:
             # would hold a job hostage while we wait for a slot, and with the
             # Redis backend that job is already off the queue.
             await self._semaphore.acquire()
+            if self._stop_requested:
+                self._semaphore.release()
+                break
             try:
                 job = await broker.dequeue(self.queues, timeout=DEQUEUE_TIMEOUT)
             except asyncio.CancelledError:
@@ -123,6 +127,9 @@ class Worker:
             task = asyncio.create_task(self._process(job))
             self._jobs.add(task)
             task.add_done_callback(self._on_job_done)
+
+    async def _process(self, job: Job) -> None:
+        await JobExecution(self.app, self.worker_id, job, self.metrics).run()
 
     def _on_job_done(self, task: asyncio.Task) -> None:
         self._jobs.discard(task)
@@ -220,126 +227,3 @@ class Worker:
             await cron_def(ctx)
         except Exception:
             logger.exception("Cron task %s failed", cron_def.name)
-
-    # ------------------------------------------------------------------
-    # Job execution
-    # ------------------------------------------------------------------
-
-    async def _process(self, job: Job) -> None:
-        task_def = self.app.get_task(job.task_name)
-        if task_def is None:
-            logger.error("Unknown task: %s — marking job %s as failed", job.task_name, job.id)
-            await self._fail(job, UnknownTaskError(f"Unknown task: {job.task_name}"))
-            return
-
-        # A job can be cancelled after it was claimed but before it starts.
-        fresh = await self.app.broker.get_job(job.id)
-        if fresh is not None and fresh.status == JobStatus.cancelled:
-            logger.info("Job %s was cancelled before execution, skipping", job.id)
-            return
-
-        job.status = JobStatus.running
-        job.started_at = datetime.now(UTC)
-        job.worker_id = self.worker_id
-        job.error = None
-        await self.app.broker.update_job(job)
-        await self.app.hooks.emit("on_start", job)
-        if self.metrics:
-            self.metrics.record_start(job)
-
-        started = time.monotonic()
-        try:
-            result = await self._invoke(task_def, job)
-        except Exception as exc:
-            await self._handle_failure(job, exc)
-        else:
-            await self._handle_success(job, result)
-        finally:
-            if self.metrics:
-                self.metrics.record_finish(job, time.monotonic() - started)
-
-    async def _invoke(self, task_def: Any, job: Job) -> Any:
-        """Run the task function, enforcing its timeout if it has one."""
-        ctx: dict[str, Any] = {
-            "worker_id": self.worker_id,
-            "job_id": job.id,
-            "job": job,
-            "broker": self.app.broker,
-        }
-        coro = task_def(ctx, *job.args, **job.kwargs)
-        if job.timeout is None:
-            return await coro
-        try:
-            return await asyncio.wait_for(coro, job.timeout)
-        except TimeoutError as exc:
-            raise JobTimeoutError(f"Job exceeded its {job.timeout}s timeout") from exc
-
-    async def _handle_success(self, job: Job, result: Any) -> None:
-        job.status = JobStatus.completed
-        job.completed_at = datetime.now(UTC)
-        if job.save_result:
-            job.result = result
-        await self.app.broker.update_job(job)
-        logger.info("Job %s (%s) completed", job.id, job.task_name)
-        await self.app.hooks.emit("on_success", job, result)
-
-    async def _handle_failure(self, job: Job, exc: Exception) -> None:
-        logger.exception("Job %s (%s) failed: %s", job.id, job.task_name, exc)
-        if job.retries < job.max_retries:
-            await self._schedule_retry(job, exc)
-        elif job.dead_letter_queue:
-            await self._move_to_dlq(job, exc)
-        else:
-            await self._fail(job, exc)
-
-    async def _schedule_retry(self, job: Job, exc: Exception) -> None:
-        """Re-queue the job as deferred instead of sleeping on it.
-
-        Sleeping would pin a concurrency slot for the whole backoff, which with
-        exponential backoff can be minutes of idle capacity.
-        """
-        job.retries += 1
-        job.status = JobStatus.retrying
-        job.error = str(exc)
-        delay = compute_retry_delay(
-            job.retry_delay,
-            job.retries,
-            backoff=job.retry_backoff,
-            backoff_max=job.retry_backoff_max,
-        )
-        job.run_at = datetime.now(UTC) + timedelta(seconds=delay) if delay > 0 else None
-        job.started_at = None
-        job.worker_id = None
-
-        await self.app.broker.enqueue(job)
-        logger.info(
-            "Job %s re-enqueued in %.1fs (attempt %d/%d)",
-            job.id,
-            delay,
-            job.retries,
-            job.max_retries,
-        )
-        if self.metrics:
-            self.metrics.record_retry(job)
-        await self.app.hooks.emit("on_retry", job, exc)
-
-    async def _move_to_dlq(self, job: Job, exc: Exception) -> None:
-        job.status = JobStatus.dead
-        job.error = str(exc)
-        job.completed_at = datetime.now(UTC)
-        job.queue = job.dead_letter_queue or job.queue
-        await self.app.broker.update_job(job)
-        logger.info(
-            "Job %s (%s) moved to DLQ %s after exhausting retries",
-            job.id,
-            job.task_name,
-            job.queue,
-        )
-        await self.app.hooks.emit("on_dead", job, exc)
-
-    async def _fail(self, job: Job, exc: BaseException) -> None:
-        job.status = JobStatus.failed
-        job.error = str(exc)
-        job.completed_at = datetime.now(UTC)
-        await self.app.broker.update_job(job)
-        await self.app.hooks.emit("on_failure", job, exc)

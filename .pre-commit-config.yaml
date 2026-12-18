@@ -26,5 +26,5 @@ repos:
         args: [--ignore-missing-imports, --explicit-package-bases]
         additional_dependencies:
           - pydantic>=2.0
-          - types-redis
+          - redis>=8.0  # ships async client types
           - types-croniter

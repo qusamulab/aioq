@@ -1,0 +1,54 @@
+<div id="queue-stats" class="stat-grid">
+  {% for queue, counts in stats.items() %}
+    {% set total = counts.values()|sum %}
+    <div class="card">
+      <div class="card-title">{{ queue }}</div>
+      <div class="stat-value">{{ total }}</div>
+      <div class="queue-badges">
+        {% for status, count in counts.items() %}
+          <span class="badge badge-{{ status }}">{{ status }} {{ count }}</span>
+        {% endfor %}
+      </div>
+    </div>
+  {% else %}
+    <div class="card empty-state">No queues yet.</div>
+  {% endfor %}
+</div>
+
+<div class="worker-header">
+  <h2>Workers</h2>
+  <span id="worker-count">{{ workers|length }} registered</span>
+</div>
+
+<div id="worker-list" class="card">
+  {% if workers %}
+  <table>
+    <thead>
+      <tr>
+        <th>Worker ID</th>
+        <th>Queues</th>
+        <th>Last heartbeat</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for w in workers %}
+      <tr>
+        <td><code class="small">{{ w.worker_id[:16] }}…</code></td>
+        <td class="worker-queues">{{ w.queues | join(", ") }}</td>
+        <td class="heartbeat">{{ w.last_heartbeat }}</td>
+        <td>
+          {% if w.alive %}
+            <span class="dot dot-alive"></span><span class="alive">alive</span>
+          {% else %}
+            <span class="dot dot-dead"></span><span class="dead">dead</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="empty-state">No workers registered.</p>
+  {% endif %}
+</div>

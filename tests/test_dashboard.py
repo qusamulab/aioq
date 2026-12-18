@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi import Request
+from fastapi import FastAPI, Request
 
 from aioq import Aioq
 from aioq.backends.memory import MemoryBroker
@@ -62,6 +62,34 @@ async def test_index_renders(broker, client):
 
     assert response.status_code == 200
     assert "default" in response.text
+
+
+async def test_mounted_dashboard_keeps_assets_links_and_actions_under_its_prefix(app, broker):
+    job = await seed(broker, queue="a & b")
+    root = FastAPI()
+    root.mount("/monitor", create_dashboard(app))
+    transport = httpx.ASGITransport(app=root)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test/monitor/") as client:
+        index = (await client.get("")).text
+        assert 'href="/monitor/static/dashboard.css"' in index
+        assert 'sse-connect="/monitor/sse/stats?format=html"' in index
+        assert 'href="/monitor/jobs"' in index
+        css = await client.get("static/dashboard.css")
+        assert css.headers["content-type"].startswith("text/css")
+        assert ".badge-pending" in css.text
+
+        page = await client.get("jobs", params={"queue": job.queue, "per_page": 1})
+        assert f'href="/monitor/jobs/{job.id}"' in page.text
+        assert 'href="/monitor/jobs?queue=a+%26+b&amp;per_page=1&amp;page=2"' in page.text
+        detail = await client.get(f"jobs/{job.id}")
+        assert f'hx-post="/monitor/api/jobs/{job.id}/cancel"' in detail.text
+        assert f'hx-get="/monitor/jobs/{job.id}"' in detail.text
+
+
+async def test_all_queues_filter_includes_jobs_from_each_queue(broker, client):
+    jobs = [await seed(broker, queue=q) for q in ("a", "b")]
+    response = await client.get("/jobs?queue=&status=")
+    assert all(job.id[:8] in response.text for job in jobs)
 
 
 async def test_jobs_page_renders(broker, client):
@@ -153,6 +181,34 @@ async def test_sse_stream_matches_api_stats_and_stops_on_disconnect(
     assert response.media_type == "text/event-stream"
     assert response.headers["Cache-Control"] == "no-cache"
     assert response.headers["X-Accel-Buffering"] == "no"
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
+
+
+async def test_html_stream_reuses_the_initial_overview_and_updates_empty_queues(
+    app, broker, client, monkeypatch
+):
+    await seed(broker, queue="orders & returns")
+    await broker.register_worker("w1", ["orders & returns"])
+    initial = (await client.get("/")).text
+    dashboard = create_dashboard(app)
+    endpoint = next(route.endpoint for route in dashboard.routes if route.path == "/sse/stats")
+    request = AsyncMock(spec=Request)
+    request.is_disconnected.side_effect = [False, False, True]
+    monkeypatch.setattr("aioq.dashboard.monitoring._SSE_INTERVAL", 0)
+    response = await endpoint(request, format="html")
+    stream = response.body_iterator
+
+    event = await anext(stream)
+    fragment = "\n".join(line.removeprefix("data: ") for line in event.splitlines()).strip()
+    assert fragment in initial
+    assert "orders &amp; returns" in fragment
+    assert "1 registered" in fragment
+
+    await broker.clear()
+    event = await anext(stream)
+    assert "No queues yet." in event
+    assert "0 registered" in event
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
 

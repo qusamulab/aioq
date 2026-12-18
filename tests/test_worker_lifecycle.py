@@ -203,7 +203,7 @@ async def test_an_instantly_empty_dequeue_does_not_starve_the_loop(app, monkeypa
     await run_until(worker, lambda: _at_least(calls, 10), timeout=5)
 
 
-async def test_heartbeat_loop_refreshes_the_registration(app):
+async def test_heartbeat_loop_refreshes_the_registration(app, monkeypatch):
     beats = []
     real_heartbeat = app.broker.heartbeat_worker
 
@@ -211,17 +211,17 @@ async def test_heartbeat_loop_refreshes_the_registration(app):
         beats.append(worker_id)
         await real_heartbeat(worker_id)
 
-    app.broker.heartbeat_worker = counting  # type: ignore[method-assign]
+    monkeypatch.setattr(app.broker, "heartbeat_worker", counting)
 
     worker = Worker(app, heartbeat_interval=0.02)
     await run_until(worker, lambda: _at_least(beats, 2))
 
 
-async def test_heartbeat_errors_are_swallowed(app):
+async def test_heartbeat_errors_are_swallowed(app, monkeypatch):
     async def boom(worker_id):
         raise ConnectionError("down")
 
-    app.broker.heartbeat_worker = boom  # type: ignore[method-assign]
+    monkeypatch.setattr(app.broker, "heartbeat_worker", boom)
 
     worker = Worker(app, heartbeat_interval=0.01)
     # The worker must still start, run and stop normally.
@@ -307,3 +307,32 @@ async def test_cron_context_names_the_cron(app):
     assert seen["cron"] == app.crons[0].name
     assert seen["worker_id"] == worker.worker_id
     assert seen["broker"] is app.broker
+
+
+async def test_registration_failure_disconnects_the_broker(app, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    disconnect = AsyncMock()
+    monkeypatch.setattr(app.broker, "disconnect", disconnect)
+    monkeypatch.setattr(app.broker, "register_worker", AsyncMock(side_effect=ConnectionError))
+
+    with pytest.raises(ConnectionError):
+        await Worker(app).run()
+
+    disconnect.assert_awaited_once()
+
+
+async def test_stop_while_waiting_for_capacity_leaves_next_job_queued(app):
+    worker = Worker(app, concurrency=1)
+
+    @app.task()
+    async def stop_after_first(ctx):
+        worker.stop()
+
+    first, second = await stop_after_first.enqueue_many([(), ()])
+    await asyncio.wait_for(worker.run(), timeout=2)
+
+    assert first.status == JobStatus.completed
+    assert second.status == JobStatus.pending
+    assert await app.broker.dequeue(["default"], timeout=0) == second
+    assert worker._semaphore._value == 1

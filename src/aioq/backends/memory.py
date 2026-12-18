@@ -29,8 +29,8 @@ class MemoryBroker(BaseBroker):
 
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
-        # {queue: [job_id, ...]} — kept sorted by (-priority, enqueued_at)
-        self._ready: dict[str, list[str]] = {}
+        # Dequeue chooses the best due job across queues, so inserts need no sort.
+        self._ready: dict[str, set[str]] = {}
         self._workers: dict[str, dict] = {}
         self._cron_locks: dict[str, float] = {}
         self._lock = asyncio.Lock()
@@ -63,11 +63,11 @@ class MemoryBroker(BaseBroker):
             await self._promote_if_ready(job.id)
 
     def _make_ready(self, job: Job) -> None:
-        """Add *job* to its queue's runnable list, keeping priority order."""
-        queue = self._ready.setdefault(job.queue, [])
-        if job.id not in queue:
-            queue.append(job.id)
-        queue.sort(key=lambda jid: (-self._jobs[jid].priority, self._jobs[jid].enqueued_at))
+        self._ready.setdefault(job.queue, set()).add(job.id)
+
+    def _remove_ready(self, job: Job) -> None:
+        if queue := self._ready.get(job.queue):
+            queue.discard(job.id)
 
     def _pop_runnable(self, queues: list[str]) -> Job | None:
         """Return the highest-priority job that is due, across *queues*."""
@@ -75,7 +75,7 @@ class MemoryBroker(BaseBroker):
         best: tuple[int, datetime, str, str] | None = None
 
         for queue in queues:
-            for job_id in self._ready.get(queue, []):
+            for job_id in self._ready.get(queue, ()):
                 job = self._jobs.get(job_id)
                 if job is None or (job.run_at is not None and job.run_at > now):
                     continue
@@ -113,9 +113,12 @@ class MemoryBroker(BaseBroker):
         async with self._lock:
             self._jobs[job.id] = job
         if job.status == JobStatus.completed:
-            for dependent_id in [
-                other.id for other in list(self._jobs.values()) if job.id in other.depends_on
-            ]:
+            dependents = [
+                other.id
+                for other in self._jobs.values()
+                if other.status == JobStatus.waiting and job.id in other.depends_on
+            ]
+            for dependent_id in dependents:
                 await self._promote_if_ready(dependent_id)
 
     async def _promote_if_ready(self, job_id: str) -> None:
@@ -137,9 +140,7 @@ class MemoryBroker(BaseBroker):
             return False
         async with self._lock:
             job.status = JobStatus.cancelled
-            queue = self._ready.get(job.queue)
-            if queue and job_id in queue:
-                queue.remove(job_id)
+            self._remove_ready(job)
         return True
 
     async def retry_job(self, job_id: str) -> bool:
@@ -240,9 +241,7 @@ class MemoryBroker(BaseBroker):
             now = time.time()
             for job_id in doomed:
                 job = self._jobs.pop(job_id)
-                queue = self._ready.get(job.queue)
-                if queue and job_id in queue:
-                    queue.remove(job_id)
+                self._remove_ready(job)
             self._cron_locks = {k: v for k, v in self._cron_locks.items() if v > now}
 
         return len(doomed)

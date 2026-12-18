@@ -81,7 +81,7 @@ retried = await broker.retry_job(job.id)
 
 ## Batch enqueue
 
-Enqueue multiple calls to the same task in a single round-trip:
+Enqueue multiple calls to the same task in one batch. The [broker](../reference/broker.md#await-brokerenqueue_manyjobs) determines how the batch is written.
 
 ```python
 jobs = await process_record.enqueue_many(
