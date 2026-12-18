@@ -112,6 +112,9 @@ the job is not in a state that allows it.
 data: {"stats": {"default": {"pending": 3, "running": 1}}, "workers": [...]}
 ```
 
+The overview requests `/sse/stats?format=html` for the same data rendered as
+an HTML fragment. Clients that omit `format` receive JSON.
+
 ## Prometheus metrics
 
 If `prometheus_client` is installed (`pip install "aioq[prometheus]"`), the dashboard exposes a `/metrics` endpoint compatible with Prometheus scraping:

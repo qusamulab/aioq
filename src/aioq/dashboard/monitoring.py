@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from fastapi.templating import Jinja2Templates
 
 from ..app import Aioq
 from .helpers import load_snapshot
@@ -25,7 +27,7 @@ except ImportError:
 _SSE_INTERVAL = 2.0
 
 
-def create_monitoring_router(app: Aioq) -> APIRouter:
+def create_monitoring_router(app: Aioq, templates: Jinja2Templates) -> APIRouter:
     router = APIRouter()
 
     if _PROMETHEUS_AVAILABLE:
@@ -33,13 +35,17 @@ def create_monitoring_router(app: Aioq) -> APIRouter:
         registry = make_registry(collector)
 
     @router.get("/sse/stats")
-    async def sse_stats(request: Request) -> StreamingResponse:
+    async def sse_stats(
+        request: Request, format: Literal["json", "html"] = "json"
+    ) -> StreamingResponse:
+        overview = templates.get_template("_overview.html") if format == "html" else None
+
         async def event_generator() -> AsyncGenerator[str, None]:
-            while True:
-                if await request.is_disconnected():
-                    break
-                payload = json.dumps(await load_snapshot(app.broker))
-                yield f"data: {payload}\n\n"
+            while not await request.is_disconnected():
+                snapshot = await load_snapshot(app.broker)
+                payload = overview.render(snapshot) if overview else json.dumps(snapshot)
+                # SSE requires a data field on each line of a multiline event.
+                yield "".join(f"data: {line}\n" for line in payload.splitlines()) + "\n"
                 await asyncio.sleep(_SSE_INTERVAL)
 
         return StreamingResponse(

@@ -23,7 +23,7 @@ def create_api_router(app: Aioq) -> APIRouter:
         offset: int = 0,
     ):
         jobs = await app.broker.list_jobs(
-            queue=queue, status=parse_status(status), limit=limit, offset=offset
+            queue=queue or None, status=parse_status(status), limit=limit, offset=offset
         )
         return [j.model_dump_json_safe() for j in jobs]
 
@@ -43,7 +43,7 @@ def create_api_router(app: Aioq) -> APIRouter:
         if not cancelled:
             raise HTTPException(
                 status_code=409,
-                detail="Job cannot be cancelled (not in pending/retrying state or not found)",
+                detail="Job cannot be cancelled (not in pending/retrying/waiting state or not found)",
             )
         return {"cancelled": True, "job_id": job_id}
 

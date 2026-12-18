@@ -1,26 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
 
-{% if job %}
 {% set s = job.status.value %}
 
 <div class="page-header">
-  <div style="margin-bottom:0.5rem;">
-    <a href="/jobs" style="font-size:0.82rem; color:var(--muted);">← Jobs</a>
-  </div>
+  <a class="back-link" href="{{ root_path }}/jobs">← Jobs</a>
   <h1>
-    <span class="badge badge-{{ s }}" style="font-size:0.78rem;">{{ s }}</span>
-    <span style="font-family:monospace; font-size:1rem; font-weight:500; margin-left:0.5rem;">{{ job.id[:8] }}…</span>
+    <span class="badge badge-{{ s }}">{{ s }}</span>
+    <span class="job-title">{{ job.id[:8] }}…</span>
   </h1>
   <p>{{ job.task_name }}</p>
 </div>
 
 <!-- Action buttons -->
-{% if s in ("pending", "retrying", "waiting", "failed", "cancelled", "dead") %}
-<div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:1.5rem;">
-  {% if s in ("pending", "retrying", "waiting") %}
+{% if can_cancel or can_retry or s == "dead" %}
+<div class="job-actions">
+  {% if can_cancel %}
   <button class="btn btn-danger"
-    hx-post="/api/jobs/{{ job.id }}/cancel"
+    hx-post="{{ root_path }}/api/jobs/{{ job.id }}/cancel"
     hx-confirm="Cancel this job?"
     hx-swap="none"
     hx-on::after-request="if(event.detail.successful) window.location.reload()">
@@ -28,9 +25,9 @@
     Cancel
   </button>
   {% endif %}
-  {% if s in ("failed", "cancelled") %}
+  {% if can_retry %}
   <button class="btn btn-success"
-    hx-post="/api/jobs/{{ job.id }}/retry"
+    hx-post="{{ root_path }}/api/jobs/{{ job.id }}/retry"
     hx-confirm="Re-enqueue this job from scratch?"
     hx-swap="none"
     hx-on::after-request="if(event.detail.successful) window.location.reload()">
@@ -40,7 +37,7 @@
   {% endif %}
   {% if s == "dead" %}
   <button class="btn btn-purple"
-    hx-post="/api/jobs/{{ job.id }}/replay"
+    hx-post="{{ root_path }}/api/jobs/{{ job.id }}/replay"
     hx-confirm="Replay this dead job from scratch?"
     hx-swap="none"
     hx-on::after-request="if(event.detail.successful) window.location.reload()">
@@ -53,45 +50,45 @@
 
 <!-- Error banner -->
 {% if s in ("failed", "dead") and job.error %}
-<div class="error-banner" style="margin-bottom:1.25rem;">
+<div class="error-banner">
   <div class="error-label">Error</div>
   <pre>{{ job.error }}</pre>
 </div>
 {% endif %}
 
 <!-- Detail grid -->
-<div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-bottom:1rem;">
+<div class="detail-grid">
 
   <div class="card">
     <div class="card-title">Identity</div>
-    <dl style="display:grid; grid-template-columns:auto 1fr; gap:0.3rem 1rem; margin-top:0.5rem; align-items:baseline;">
-      <dt style="color:var(--muted); font-size:0.8rem; white-space:nowrap;">ID</dt>
-      <dd style="font-family:monospace; font-size:0.78rem; word-break:break-all;">{{ job.id }}</dd>
+    <dl>
+      <dt>ID</dt>
+      <dd class="identifier">{{ job.id }}</dd>
 
-      <dt style="color:var(--muted); font-size:0.8rem;">Task</dt>
-      <dd style="font-size:0.82rem; word-break:break-all; color:var(--text-dim);">{{ job.task_name }}</dd>
+      <dt>Task</dt>
+      <dd class="task-name">{{ job.task_name }}</dd>
 
-      <dt style="color:var(--muted); font-size:0.8rem;">Queue</dt>
-      <dd style="font-size:0.82rem;">{{ job.queue }}</dd>
+      <dt>Queue</dt>
+      <dd>{{ job.queue }}</dd>
 
-      <dt style="color:var(--muted); font-size:0.8rem;">Priority</dt>
-      <dd style="font-size:0.82rem;">{{ job.priority }}</dd>
+      <dt>Priority</dt>
+      <dd>{{ job.priority }}</dd>
 
       {% if job.worker_id %}
-      <dt style="color:var(--muted); font-size:0.8rem;">Worker</dt>
-      <dd style="font-family:monospace; font-size:0.78rem; word-break:break-all;">{{ job.worker_id }}</dd>
+      <dt>Worker</dt>
+      <dd class="identifier">{{ job.worker_id }}</dd>
       {% endif %}
 
       {% if job.dead_letter_queue %}
-      <dt style="color:var(--muted); font-size:0.8rem;">DLQ</dt>
-      <dd style="font-size:0.82rem; color:#fda4af;">{{ job.dead_letter_queue }}</dd>
+      <dt>DLQ</dt>
+      <dd class="dlq">{{ job.dead_letter_queue }}</dd>
       {% endif %}
 
       {% if job.depends_on %}
-      <dt style="color:var(--muted); font-size:0.8rem;">Depends on</dt>
-      <dd style="font-size:0.78rem;">
+      <dt>Depends on</dt>
+      <dd class="small">
         {% for dep_id in job.depends_on %}
-          <a href="/jobs/{{ dep_id }}" style="font-family:monospace;">{{ dep_id[:8] }}</a>{% if not loop.last %}, {% endif %}
+          <a href="{{ root_path }}/jobs/{{ dep_id }}">{{ dep_id[:8] }}</a>{% if not loop.last %}, {% endif %}
         {% endfor %}
       </dd>
       {% endif %}
@@ -100,40 +97,39 @@
 
   <div class="card">
     <div class="card-title">Timing</div>
-    <dl style="display:grid; grid-template-columns:auto 1fr; gap:0.3rem 1rem; margin-top:0.5rem; align-items:baseline;">
-      <dt style="color:var(--muted); font-size:0.8rem; white-space:nowrap;">Enqueued</dt>
-      <dd style="font-size:0.82rem;">{{ job.enqueued_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
+    <dl>
+      <dt>Enqueued</dt>
+      <dd>{{ job.enqueued_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
 
-      <dt style="color:var(--muted); font-size:0.8rem;">Started</dt>
-      <dd style="font-size:0.82rem;">{{ job.started_at.strftime("%Y-%m-%d %H:%M:%S") if job.started_at else "—" }}</dd>
+      <dt>Started</dt>
+      <dd>{{ job.started_at.strftime("%Y-%m-%d %H:%M:%S") if job.started_at else "—" }}</dd>
 
-      <dt style="color:var(--muted); font-size:0.8rem;">Completed</dt>
-      <dd style="font-size:0.82rem;">{{ job.completed_at.strftime("%Y-%m-%d %H:%M:%S") if job.completed_at else "—" }}</dd>
+      <dt>Completed</dt>
+      <dd>{{ job.completed_at.strftime("%Y-%m-%d %H:%M:%S") if job.completed_at else "—" }}</dd>
 
       {% if job.duration is not none %}
-      <dt style="color:var(--muted); font-size:0.8rem;">Duration</dt>
-      <dd style="font-size:0.82rem;">{{ "%.3f"|format(job.duration) }}s</dd>
+      <dt>Duration</dt>
+      <dd>{{ "%.3f"|format(job.duration) }}s</dd>
       {% endif %}
 
       {% if job.timeout %}
-      <dt style="color:var(--muted); font-size:0.8rem;">Timeout</dt>
-      <dd style="font-size:0.82rem;">{{ job.timeout }}s</dd>
+      <dt>Timeout</dt>
+      <dd>{{ job.timeout }}s</dd>
       {% endif %}
 
       {% if job.run_at %}
-      <dt style="color:var(--muted); font-size:0.8rem;">Scheduled</dt>
-      <dd style="font-size:0.82rem;">{{ job.run_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
+      <dt>Scheduled</dt>
+      <dd>{{ job.run_at.strftime("%Y-%m-%d %H:%M:%S") }}</dd>
       {% endif %}
 
-      <dt style="color:var(--muted); font-size:0.8rem;">Retries</dt>
-      <dd style="font-size:0.82rem;">
+      <dt>Retries</dt>
+      <dd>
         {{ job.retries }} / {{ job.max_retries }}{% if job.retry_backoff %}
-        <span style="color:var(--muted); font-size:0.75rem;">(backoff)</span>{% endif %}
+        <span class="backoff">(backoff)</span>{% endif %}
         {% if job.max_retries > 0 %}
-        <span style="margin-left:0.4rem;">
+        <span class="retry-dots">
           {% for i in range(job.max_retries) %}
-            <span style="display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:2px;
-              background:{% if i < job.retries %}#fbbf24{% else %}var(--border){% endif %};"></span>
+            <span{% if i < job.retries %} class="used"{% endif %}></span>
           {% endfor %}
         </span>
         {% endif %}
@@ -142,46 +138,42 @@
   </div>
 </div>
 
-<div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem;">
+<div class="detail-grid">
   <div class="card">
     <div class="card-title">Arguments</div>
     {% if job.args or job.kwargs %}
-    <pre style="margin-top:0.5rem; font-size:0.8rem; color:var(--text-dim); white-space:pre-wrap; word-break:break-all; line-height:1.6;">{% if job.args %}args:
+    <pre>{% if job.args %}args:
 {{ job.args | tojson(indent=2) }}
 {% endif %}{% if job.kwargs %}kwargs:
 {{ job.kwargs | tojson(indent=2) }}{% endif %}</pre>
     {% else %}
-    <p style="color:var(--muted); margin-top:0.5rem; font-size:0.82rem;">No arguments.</p>
+    <p>No arguments.</p>
     {% endif %}
   </div>
 
   <div class="card">
     <div class="card-title">Result</div>
     {% if job.result is not none %}
-      <pre style="margin-top:0.5rem; color:#6ee7b7; font-size:0.8rem; white-space:pre-wrap; word-break:break-all; line-height:1.6;">{{ job.result | tojson(indent=2) }}</pre>
+      <pre class="result">{{ job.result | tojson(indent=2) }}</pre>
     {% elif s == "completed" %}
-      <p style="color:var(--muted); margin-top:0.5rem; font-size:0.82rem;">
+      <p>
         Completed — result not saved.<br>
-        <span style="font-size:0.78rem;">Use <code>save_result=True</code> on the task.</span>
+        <span class="small">Use <code>save_result=True</code> on the task.</span>
       </p>
     {% else %}
-      <p style="color:var(--muted); margin-top:0.5rem; font-size:0.82rem;">—</p>
+      <p>—</p>
     {% endif %}
   </div>
 </div>
 
 <!-- Auto-refresh while active -->
-{% if s in ("pending", "running", "retrying", "waiting") %}
-<div hx-get="/jobs/{{ job.id }}"
+{% if not job.is_terminal %}
+<div hx-get="{{ root_path }}/jobs/{{ job.id }}"
      hx-trigger="every 3s"
      hx-target="body"
      hx-swap="innerHTML"
-     style="display:none">
+     hidden>
 </div>
-{% endif %}
-
-{% else %}
-  <div class="card"><p style="color:var(--muted);">Job not found.</p></div>
 {% endif %}
 
 {% endblock %}
