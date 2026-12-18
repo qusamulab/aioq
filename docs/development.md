@@ -10,7 +10,8 @@ src/aioq/
 ├── app.py             # Task, cron and hook registration
 ├── task.py            # Task definitions and job construction
 ├── models.py          # Job data and lifecycle statuses
-├── worker.py          # Worker lifecycle, scheduling and execution
+├── worker.py          # Worker lifecycle, concurrency and cron scheduling
+├── execution.py       # One job attempt, hooks, metrics and outcome
 ├── cli.py             # Command-line entry points
 ├── cron.py            # Cron definitions and occurrence calculations
 ├── hooks.py           # Lifecycle callback dispatch
@@ -20,10 +21,15 @@ src/aioq/
 ├── exceptions.py      # Public exception types
 ├── backends/
 │   ├── base.py        # Broker contract and common lifecycle helpers
-│   ├── sql.py         # Shared SQL row conversion and dependency handling
-│   ├── postgres.py    # PostgreSQL schema, queries and transactions
-│   ├── mysql.py       # MySQL schema, queries and transactions
+│   ├── sql/
+│   │   ├── base.py            # SQLBroker, row conversion and dependencies
+│   │   ├── tables.py          # Shared queries for the bundled SQL brokers
+│   │   ├── postgres_schema.py # PostgreSQL DDL and upgrades
+│   │   └── mysql_schema.py    # MySQL DDL and upgrades
+│   ├── postgres.py    # asyncpg operations and atomic claims
+│   ├── mysql.py       # aiomysql operations and claim transactions
 │   ├── redis.py       # Redis storage, queues and Lua operations
+│   ├── redis_keys.py  # Key names and priority tiers
 │   └── memory.py      # In-process storage
 └── dashboard/
     ├── app.py         # Application factory and router composition
@@ -31,19 +37,29 @@ src/aioq/
     ├── api.py         # JSON queries and job actions
     ├── monitoring.py  # SSE, health checks and optional metrics
     ├── helpers.py     # Shared validation and broker reads
-    └── templates/     # Jinja templates
+    ├── static/        # Dashboard stylesheet
+    └── templates/     # Jinja pages and shared fragments
 ```
 
-Keep backend-independent behavior in `BaseBroker`, and behavior shared only by
-the relational backends in `SQLBroker`. `SQLBroker.job_to_row()` defines the
-enqueue columns and their values together; both SQL backends derive their
-INSERT columns, placeholders and parameters from that mapping. Driver-specific
-conversions, such as MySQL's naive UTC timestamps, stay in the concrete backend.
+The worker reserves a concurrency slot before claiming a job. It delegates
+each attempt to `JobExecution`, which publishes the outcome and runs the
+corresponding hooks. The worker owns shutdown and drains in-flight attempts
+before disconnecting.
+
+Keep backend-independent behavior in `BaseBroker`. Custom SQL backends can
+import `SQLBroker` and the row helpers from `aioq.backends.sql`. The bundled
+drivers also share `TableBroker`, which builds statements for the aioq schema,
+polls for runnable jobs and rechecks dependencies after writes.
+`SQLBroker.job_to_row()` defines the insert columns and values together.
+Driver-specific conversions, placeholders and claim transactions stay in the
+concrete backend.
 
 Dashboard router factories receive the owning `Aioq` instance. Each dashboard
 therefore keeps its own broker, templates and metrics registry. The public
 `create_dashboard` factory is exported from both `aioq.dashboard` and
-`aioq.dashboard.app`.
+`aioq.dashboard.app`. Both the initial overview and the HTML event stream
+render `templates/_overview.html`. Keep common styles in `static/dashboard.css`
+and include `root_path` in links so a mounted dashboard stays under its prefix.
 
 ## Local checks
 
@@ -55,6 +71,7 @@ uvx ruff format --check .
 ```
 
 The regular tests use in-memory storage, fakeredis or mocked database drivers.
-Redis integration tests run when a Redis service is available at
-`redis://localhost:6380`; otherwise those tests are skipped. PostgreSQL and
+Redis integration tests use `redis://localhost:6380` and skip when it is
+unavailable. Use a dedicated test instance because these tests clear all
+`aioq:*` keys on that instance. PostgreSQL and
 MySQL unit tests do not require live databases.

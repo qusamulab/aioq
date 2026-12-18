@@ -74,8 +74,10 @@ stats = await broker.queue_stats()
 
 ### `await broker.enqueue_many(jobs)`
 
-Persist and publish several jobs. Backends that can batch do so in one
-round-trip; the default implementation loops over `enqueue()`.
+Persist and publish several jobs. The SQL backends use the driver's
+`executemany()` for multiple rows. Redis pipelines independent jobs in groups
+of up to 500 and enqueues jobs sequentially when a batch includes dependencies
+or repeated IDs. The default implementation loops over `enqueue()`.
 
 ### `await broker.cancel_job(job_id)`
 
