@@ -1877,7 +1877,7 @@ step.</p>
 <p class="admonition-title">Note</p>
 <p>That means the connecting role needs <code>ALTER</code> on <code>aioq_jobs</code> the first time it
 runs after an upgrade. If your production role cannot alter tables, apply the
-DDL from <code>aioq/backends/postgres.py</code> (<code>_INIT_SQL</code>) yourself. Reading a table
+DDL from <code>aioq/backends/sql/postgres_schema.py</code> (<code>INIT_SQL</code>) yourself. Reading a table
 whose migrations have not run still works — missing columns fall back to the
 model defaults.</p>
 </div>

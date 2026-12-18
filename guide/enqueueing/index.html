@@ -1631,7 +1631,7 @@
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="c1"># True if the job was failed/cancelled and has been re-enqueued as pending</span>
 </code></pre></div>
 <h2 id="batch-enqueue">Batch enqueue<a class="headerlink" href="#batch-enqueue" title="Permanent link">&para;</a></h2>
-<p>Enqueue multiple calls to the same task in a single round-trip:</p>
+<p>Enqueue multiple calls to the same task in one batch. The <a href="../../reference/broker/#await-brokerenqueue_manyjobs">broker</a> determines how the batch is written.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">jobs</span> <span class="o">=</span> <span class="k">await</span> <span class="n">process_record</span><span class="o">.</span><span class="n">enqueue_many</span><span class="p">(</span>
 <a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="p">[</span>
 <a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>        <span class="p">{</span><span class="s2">&quot;record_id&quot;</span><span class="p">:</span> <span class="mi">1</span><span class="p">},</span>

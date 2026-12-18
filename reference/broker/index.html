@@ -1870,8 +1870,10 @@
 <a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="c1"># {&quot;default&quot;: {&quot;pending&quot;: 3, &quot;running&quot;: 1}, &quot;email&quot;: {&quot;completed&quot;: 42}}</span>
 </code></pre></div>
 <h3 id="await-brokerenqueue_manyjobs"><code>await broker.enqueue_many(jobs)</code><a class="headerlink" href="#await-brokerenqueue_manyjobs" title="Permanent link">&para;</a></h3>
-<p>Persist and publish several jobs. Backends that can batch do so in one
-round-trip; the default implementation loops over <code>enqueue()</code>.</p>
+<p>Persist and publish several jobs. The SQL backends use the driver's
+<code>executemany()</code> for multiple rows. Redis pipelines independent jobs in groups
+of up to 500 and enqueues jobs sequentially when a batch includes dependencies
+or repeated IDs. The default implementation loops over <code>enqueue()</code>.</p>
 <h3 id="await-brokercancel_jobjob_id"><code>await broker.cancel_job(job_id)</code><a class="headerlink" href="#await-brokercancel_jobjob_id" title="Permanent link">&para;</a></h3>
 <p>Cancel a <code>pending</code>, <code>waiting</code> or <code>retrying</code> job. Returns <code>True</code> if cancelled,
 <code>False</code> otherwise — a running job cannot be cancelled.</p>

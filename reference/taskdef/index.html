@@ -1587,8 +1587,8 @@
 <a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="p">)</span>
 </code></pre></div>
 <h2 id="await-taskenqueue_manyitems"><code>await task.enqueue_many(items, ...)</code><a class="headerlink" href="#await-taskenqueue_manyitems" title="Permanent link">&para;</a></h2>
-<p>Enqueue many calls in one broker round-trip. Each item is either a kwargs dict or
-a positional-args tuple; the two can be mixed. Returns the list of <code>Job</code> objects.</p>
+<p>Enqueue many calls as a batch and return the list of <code>Job</code> objects. You can mix
+keyword argument dicts and positional argument tuples in the same batch.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">jobs</span> <span class="o">=</span> <span class="k">await</span> <span class="n">send_email</span><span class="o">.</span><span class="n">enqueue_many</span><span class="p">(</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="p">[</span>
 <a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>        <span class="p">{</span><span class="s2">&quot;to&quot;</span><span class="p">:</span> <span class="s2">&quot;a@b.com&quot;</span><span class="p">},</span>
